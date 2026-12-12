@@ -219,7 +219,7 @@ def main() -> int:
         fiscaldata = service.fiscaldata_query(
             "fiscaldata.dts_operating_cash_balance",
             params={
-                "fields": "record_date,account_type,close_today_bal",
+                "fields": "record_date,account_type,open_today_bal",
                 "filter": "record_date:gte:2024-01-02,record_date:lte:2024-01-05",
                 "sort": "record_date,account_type",
                 "page[size]": "100",
@@ -227,6 +227,16 @@ def main() -> int:
             max_pages=1,
             refresh=True,
         )
+        # After the 2022 schema change the account label identifies closing balances.
+        closing = [
+            row for row in service.iter_csv_rows(fiscaldata["artifact"]["cache_key"])
+            if row["account_type"] == "Treasury General Account (TGA) Closing Balance"
+        ]
+        expected_dates = [f"2024-01-0{day}" for day in range(2, 6)]
+        if [row["record_date"] for row in closing] != expected_dates or not all(
+            Decimal(row["open_today_bal"]).is_finite() for row in closing
+        ):
+            raise RuntimeError("daily TGA closing balances are incomplete or nonnumeric")
         # SOMA date discovery is cheap. Z.1 deliberately downloads the current
         # package so discovery, parsing, semantics, and accumulation identity
         # drift are covered rather than merely checking an HTTP header.
@@ -254,12 +264,14 @@ def main() -> int:
         "fred": {
             "dataset": fred["dataset"]["id"],
             "rows": fred["preview"]["row_count"],
+            "observed": fred["preview"]["observed_count"],
             "vintage": fred["provenance"]["vintage"],
         },
         "alfred": alfred,
         "fiscaldata": {
             "dataset": fiscaldata["dataset"]["id"],
             "rows": fiscaldata["preview"]["row_count"],
+            "closing_balances": len(closing),
             "vintage": fiscaldata["provenance"]["vintage"],
         },
         "soma": {"latest_asof": soma_latest},
@@ -283,7 +295,7 @@ def main() -> int:
     ]
     if thin or checks["tic"]["bytes"] < 1000:
         raise RuntimeError(f"live smoke returned no rows for {thin or 'tic'}: {checks}")
-    if checks["fred"]["rows"] < 1 or checks["fiscaldata"]["rows"] < 1:
+    if checks["fred"]["observed"] < 1:
         raise RuntimeError(f"live smoke returned no rows: {checks}")
     if checks["census"]["bytes"] < 1_000 or checks["bls_release"]["bytes"] < 10_000:
         raise RuntimeError(f"live direct-file smoke returned implausibly small artifacts: {checks}")

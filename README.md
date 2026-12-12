@@ -8,7 +8,7 @@ It is alpha software with one maintainer and no support or uptime commitment. Go
 
 | Source | Examples | API key |
 |---|---|---|
-| Treasury FiscalData | Daily Treasury Statement (DTS), Monthly Statement of the Public Debt (MSPD), auctions | none |
+| Treasury FiscalData | Daily Treasury Statement (DTS), Debt to the Penny, Monthly Statement of the Public Debt (MSPD), Monthly Treasury Statement (MTS), auctions | none |
 | Federal Reserve | System Open Market Account (SOMA) holdings, Financial Accounts of the United States (Z.1) | none |
 | FRED (Federal Reserve Economic Data) | any series; past vintages from ALFRED (archival FRED) | optional `FRED_API_KEY` |
 | Bureau of Economic Analysis (BEA) | National Income and Product Accounts (NIPA) tables | required `BEA_API_KEY` |
@@ -40,7 +40,9 @@ fiscus fiscaldata-query fiscaldata.dts_operating_cash_balance \
 fiscus cache export CACHE_KEY --out wdtgal.csv
 ```
 
-`find-series` returns the dataset ID and the command that fetches it. Each fetch prints JSON with a short preview, row count, date coverage, units, the caveats that apply, provenance, and an `artifact` whose `cache_key` identifies the full payload; `cache export` writes that payload to a file. A unique prefix of at least 12 characters can stand in for a cache key.
+`find-series` returns catalog matches and the commands that fetch them. FRED and BLS IDs such as `fred.WDTGAL` are case-insensitive. A supplied ID outside the catalog appears under `uncurated_upstream` as an unverified candidate. Fetch it to check availability. Its `verified_on` is null.
+
+Each fetch prints JSON with a short preview, units, applicable caveats, provenance and an `artifact`. In a FRED preview, `row_count` and `date_coverage` include missing observations. Use `observed_count` and `observed_coverage` for the count and bounds excluding blanks and dots. The export keeps every source row. Pass the artifact's `cache_key` or a unique prefix of at least 12 characters to `cache export`.
 
 ## Commands
 
@@ -71,7 +73,7 @@ Fetch commands accept `--refresh` to skip the cache; `fiscus COMMAND --help` lis
 | `FISCUS_EXTRA_CATALOG` | Your own catalog YAML files or directories |
 | `FISCUS_USER_AGENT` | Replaces the default HTTP User-Agent |
 
-Keys are read only from environment variables. The cache is one SQLite database; requests for current data are fetched again after 24 hours, while a FRED vintage, a dated SOMA snapshot or a fixed release file stays cached. Your operating system may clear it, so export anything you need to keep.
+Keys are read only from environment variables. The cache is one SQLite database. Requests for current data are fetched again after 24 hours, while a FRED vintage, a dated SOMA snapshot or a fixed release file stays cached. Changing a series or endpoint in a catalog override requires a fresh fetch. Older artifacts remain accessible by cache key. Your operating system may clear the cache, so export anything you need to keep.
 
 `FISCUS_EXTRA_CATALOG` entries add to or override bundled entries by `id`, and can point at a file already on disk. See [catalog/CONTRIBUTING.md](catalog/CONTRIBUTING.md) and [catalog/SCHEMA.md](catalog/SCHEMA.md).
 

@@ -105,8 +105,9 @@ def create_server(
 
         Curated results include units, history start, access needs, supported fetch tool,
         and caveat count so the next call can select the right concept. When the catalog has
-        no match, uncurated candidates from the source's own search are returned under
-        uncurated_upstream. BEA inventory candidates intentionally omit reviewed history,
+        no complete match, see uncurated_upstream and note. Explicit fred.ID and bls.ID
+        requests may be unverified candidates supplied by the caller, not search hits.
+        BEA inventory candidates intentionally omit reviewed history,
         units, and verified_on. For keyless discovery across the Z.1 package data dictionary,
         pass family="z1".
         """
@@ -125,7 +126,9 @@ def create_server(
         Prefer ids from find_series. Uncataloged FRED and BLS series are also served as
         fred.<SERIES_ID> / bls.<SERIES_ID>. Their source unit metadata is labeled when
         available; otherwise annualization is explicitly unknown. These passthroughs carry
-        interpretation warnings instead of curated review. Returns a compact preview,
+        interpretation warnings instead of curated review. For FRED, use observed_coverage
+        and observed_count for nonmissing values. date_coverage counts placeholder rows.
+        Returns a compact preview,
         binding caveats, provenance, and an artifact descriptor. Read full bytes through
         fiscus-cache://artifact/<cache_key>. Set refresh only for a new source retrieval.
         For a FRED/ALFRED snapshot, set vintage_as_of to a closed past ISO date; start and
@@ -245,7 +248,7 @@ def create_server(
         params: dict[str, str] | None = None,
         unit_classes: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Return every catalog caveat and whether it binds to the supplied context.
+        """Return applicable and conditional caveats, including unreviewed FRED/BLS warnings.
 
         Supply a date range to evaluate history seams and unit_classes when checking a planned
         combination of differently scaled, adjusted, or annualized series.

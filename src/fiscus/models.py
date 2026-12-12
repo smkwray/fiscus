@@ -291,6 +291,10 @@ class CatalogEntry(StrictModel):
     tools: list[ToolName] = Field(min_length=1)
     caveats: list[Caveat] = Field(default_factory=list)
 
+    @property
+    def review_date(self) -> str | None:
+        return None if "uncataloged" in self.tags else self.verified_on.isoformat()
+
     @model_validator(mode="after")
     def validate_entry_contract(self) -> CatalogEntry:
         if not self.id.startswith(f"{self.family}."):

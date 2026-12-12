@@ -12,6 +12,7 @@ from fiscus.errors import (
     InvalidCredentialError,
     MissingKeyError,
     SourceIdentifierNotFoundError,
+    SourceQueryRejectedError,
     SourceRequestError,
     VintageHistoryAbsentError,
     VintagePrecedesHistoryError,
@@ -73,7 +74,7 @@ class FredExecutor:
         return self._fetch_graph_csv(entry, start, end, retrieved_at)
 
     def series_info(self, series_id: str, api_key: str) -> dict[str, str] | None:
-        """Fetch series metadata from the keyed FRED API; None on any failure."""
+        """Fetch series metadata from the keyed FRED API; reject mismatched metadata."""
         try:
             response = self.requester.get(
                 FRED_SERIES_INFO_URL,
@@ -86,10 +87,12 @@ class FredExecutor:
         seriess = payload.get("seriess") if isinstance(payload, dict) else None
         if not isinstance(seriess, list) or not seriess or not isinstance(seriess[0], dict):
             return None
+        if len(seriess) != 1 or seriess[0].get("id") != series_id:
+            raise SourceRequestError(f"FRED returned unrelated metadata for {series_id}")
         return {str(key): str(value) for key, value in seriess[0].items()}
 
     def search(self, query: str, api_key: str, limit: int) -> list[dict[str, str]]:
-        """Keyed FRED full-text series search; empty list on failure."""
+        """An unavailable search is distinct from a successful search with no matches."""
         try:
             response = self.requester.get(
                 FRED_SEARCH_URL,
@@ -104,15 +107,16 @@ class FredExecutor:
                 policy=FRED_POLICY,
             )
             payload = response.json()
-        except (SourceRequestError, ValueError):
-            return []
+        except ValueError as exc:
+            raise SourceRequestError("FRED returned invalid search JSON") from exc
         seriess = payload.get("seriess") if isinstance(payload, dict) else None
-        if not isinstance(seriess, list):
-            return []
+        if not isinstance(seriess, list) or any(
+            not isinstance(item, dict) or not item.get("id") for item in seriess
+        ):
+            raise SourceRequestError("FRED search results are missing or malformed")
         return [
             {str(key): str(value) for key, value in item.items()}
             for item in seriess
-            if isinstance(item, dict)
         ]
 
     def _fetch_api(
@@ -134,8 +138,19 @@ class FredExecutor:
         if end:
             params["observation_end"] = end
         response = self.requester.get(
-            str(entry.endpoint.api_url), params=params, policy=FRED_POLICY
+            str(entry.endpoint.api_url), params=params, policy=FRED_POLICY,
+            return_error_statuses=FRED_ERROR_STATUS,
         )
+        if response.is_error:
+            detail = _fred_error_message(response, api_key)
+            _raise_fred_credential_error(detail, entry.id)
+            if _fred_series_absent(detail):
+                raise SourceIdentifierNotFoundError(
+                    _source_identifier_absent_message(
+                        entry.id, str(entry.endpoint.series_id), detail
+                    )
+                )
+            raise SourceQueryRejectedError(f"FRED rejected the request for {entry.id}")
         try:
             payload = response.json()
         except ValueError as exc:

@@ -12,7 +12,7 @@ def test_catalog_lint_cli(capsys) -> None:
     assert main(["catalog", "lint"]) == 0
     output = json.loads(capsys.readouterr().out)
     assert output["ok"] is True
-    assert output["entries"] == 33
+    assert output["entries"] == 36
 
 
 def test_find_series_cli(capsys, tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import httpx
 
-from fiscus.cache import CacheManager, canonical_params
+from fiscus.cache import CacheManager, bind_source, canonical_params
 from fiscus.catalog import Catalog
 from fiscus.caveats import CaveatContext, all_caveats, binding_caveats, parse_date
 from fiscus.config import data_root
@@ -164,6 +164,9 @@ def default_user_agent() -> str:
     return f"fiscus/{pkg_version} (+https://pypi.org/project/fiscus/)"
 
 
+_SERIES_ID = re.compile(r"(fred|bls)\.([a-z0-9._-]{2,64})")
+
+
 class FiscusService:
     def __init__(
         self,
@@ -236,6 +239,24 @@ class FiscusService:
     ) -> dict[str, Any]:
         if limit < 1 or limit > 50:
             raise ValueError("limit must be between 1 and 50")
+        candidate = query.strip().lower()
+        match = _SERIES_ID.fullmatch(candidate)
+        if match and family in {None, match[1]}:
+            try:
+                self.catalog.get(candidate)
+            except DatasetNotFoundError:
+                return {
+                    "query": query, "count": 0, "results": [],
+                    "uncurated_upstream": [{
+                        "id": candidate, "series_id": match[2].upper(),
+                        "source": "requested_identifier", "curated": False,
+                        "tools": ["get_series"],
+                    }],
+                    "note": (
+                        "Unverified identifier supplied by the caller. Use get_series to "
+                        "check availability. No source lookup or curated review was performed."
+                    ),
+                }
         results = search_catalog(self.catalog.entries, query, family=family, limit=limit)
         response: dict[str, Any] = {"query": query, "count": len(results), "results": results}
         complete_match = any(
@@ -253,6 +274,12 @@ class FiscusService:
                 response["uncurated_upstream_diagnostics"] = diagnostics
         return response
 
+    def _series_entry(self, dataset_id: str) -> CatalogEntry:
+        try:
+            return self.catalog.get(dataset_id)
+        except DatasetNotFoundError:
+            return self._passthrough_entry(dataset_id)
+
     def get_series(
         self,
         dataset_id: str,
@@ -262,6 +289,7 @@ class FiscusService:
         vintage_as_of: str | date | None = None,
         refresh: bool = False,
     ) -> dict[str, Any]:
+        dataset_id = dataset_id.strip().lower()
         if dataset_id == "bea.nipa_t10106":
             if vintage_as_of is not None:
                 raise UnsupportedVintageError(
@@ -347,10 +375,7 @@ class FiscusService:
             return result
 
         vintage_date = _closed_past_vintage(vintage_as_of)
-        try:
-            entry = self.catalog.get(dataset_id)
-        except DatasetNotFoundError:
-            entry = self._passthrough_entry(dataset_id)
+        entry = self._series_entry(dataset_id)
         self._require(entry.id, entry.tools, ToolName.GET_SERIES)
         self._require_machine_access(entry.id, entry.access.mode)
         series_executors = {ExecutorKind.FRED, ExecutorKind.JSON_API, ExecutorKind.BLS}
@@ -437,31 +462,8 @@ class FiscusService:
             end=end_date,
             params={"vintage_as_of": vintage_iso} if vintage_iso else {},
         )
-        response_entry = entry
-        if vintage_iso:
-            response_updates: dict[str, Any] = {
-                "caveats": [*entry.caveats, _ALFRED_SNAPSHOT_CAVEAT],
-            }
-            if "uncataloged" in entry.tags:
-                # Series metadata defaults to the current information set. Its
-                # units and annualization can change independently of the values
-                # requested from ALFRED, so do not carry current classifications
-                # into a historical snapshot as verified units.
-                response_updates["units"] = UnitSpec(
-                    label=(
-                        f"unknown for ALFRED as-of {vintage_iso} "
-                        f"(current series metadata: {entry.units.label})"
-                    ),
-                    annualized=None,
-                    unit_class="uncataloged_annualization_unknown",
-                )
-                response_updates["caveats"] = [
-                    caveat for caveat in response_updates["caveats"]
-                    if not caveat.id.startswith("fiscus.annualiz")
-                ] + [_ALFRED_UNVERIFIED_UNITS_CAVEAT]
-            response_entry = entry.model_copy(update=response_updates)
         return self._cached_fetch(
-            response_entry,
+            _snapshot_entry(entry, vintage_iso) if vintage_iso else entry,
             canonical_params(request_params),
             refresh=refresh,
             caveat_context=context,
@@ -815,7 +817,14 @@ class FiscusService:
         params: dict[str, str] | None = None,
         unit_classes: list[str] | None = None,
     ) -> dict[str, Any]:
-        entry = self.catalog.get(dataset_id)
+        entry = self._series_entry(dataset_id.strip().lower())
+        if entry.access.executor == ExecutorKind.FRED and params and "vintage_as_of" in params:
+            vintage = _closed_past_vintage(params["vintage_as_of"])
+            if vintage:
+                entry = _snapshot_entry(entry, vintage.isoformat())
+        history = entry.history.model_dump(mode="json")
+        if "uncataloged" in entry.tags and entry.history.start == date(1800, 1, 1):
+            history["start"] = None
         start_date = parse_date(start)
         end_date = parse_date(end)
         if start_date and end_date and end_date < start_date:
@@ -832,8 +841,8 @@ class FiscusService:
                 "id": entry.id,
                 "title": entry.title,
                 "family": entry.family,
-                "verified_on": entry.verified_on.isoformat(),
-                "history": entry.history.model_dump(mode="json"),
+                "verified_on": entry.review_date,
+                "history": history,
                 "units": entry.units.model_dump(mode="json"),
                 "semantics": entry.semantics.model_dump(mode="json"),
                 "access": entry.access.model_dump(mode="json"),
@@ -965,7 +974,7 @@ class FiscusService:
             return self._local_file_response(entry)
         if entry.access.executor != ExecutorKind.FILE:
             raise UnsupportedToolError(f"{entry.id} is not implemented by the file executor")
-        request_params = canonical_params({"url": str(entry.endpoint.url)})
+        request_params = bind_source(entry, {"url": str(entry.endpoint.url)})
         context = CaveatContext()
         if not refresh:
             cached = self.cache.load_latest(
@@ -1113,6 +1122,11 @@ class FiscusService:
                 )
             )
             return upstream, note, None
+        if family == "bls":
+            return [], (
+                "No complete curated BLS match. Use bls.<SERIES_ID> to fetch an "
+                "unreviewed series. Supply both start and end for a bounded request."
+            ), None
         if family not in {None, "fred"}:
             return (
                 [],
@@ -1126,7 +1140,10 @@ class FiscusService:
                 "fetched as fred.<SERIES_ID> or bls.<SERIES_ID> (no curated caveat review). "
                 "Set FRED_API_KEY to enable upstream FRED search from this tool."
             ), None
-        found = self.fred.search(query, api_key, limit)
+        try:
+            found = self.fred.search(query, api_key, limit)
+        except FiscusError as exc:
+            return [], f"FRED search failed ({exc.code}): {exc}", None
         upstream = [
             {
                 "id": f"fred.{item.get('id', '').lower()}",
@@ -1155,14 +1172,14 @@ class FiscusService:
 
     def _passthrough_entry(self, dataset_id: str) -> CatalogEntry:
         """Synthesize an entry for an uncataloged fred.<ID> or bls.<ID> request."""
-        family, _, raw_sid = dataset_id.partition(".")
-        sid = raw_sid.upper().strip()
-        if family not in {"fred", "bls"} or not re.fullmatch(r"[A-Z0-9._-]{2,64}", sid):
+        match = _SERIES_ID.fullmatch(dataset_id)
+        if not match:
             raise DatasetNotFoundError(
                 f"unknown dataset id {dataset_id!r}; call find_series first, or fetch an "
                 "uncataloged series as fred.<SERIES_ID> or bls.<SERIES_ID>"
             )
-        if family == "fred":
+        sid = match[2].upper()
+        if match[1] == "fred":
             return self._fred_passthrough_entry(sid)
         return self._bls_passthrough_entry(sid)
 
@@ -1296,6 +1313,7 @@ class FiscusService:
         fetch: Callable[[], FetchResult],
         expected_vintage: str | None = None,
     ) -> dict[str, Any]:
+        request_params = bind_source(entry, request_params)
         if not refresh:
             immutable_request = (
                 expected_vintage is not None
@@ -1331,7 +1349,7 @@ class FiscusService:
             "source_metadata": result.source_metadata,
             "row_count": len(result.rows),
             "data_coverage": coverage,
-            "catalog_verified_on": entry.verified_on.isoformat(),
+            "catalog_verified_on": entry.review_date,
         }
         cached = self.cache.store(
             entry.id,
@@ -1707,6 +1725,30 @@ def _safe_date(value: str | None) -> date | None:
         return date.fromisoformat(value)
     except ValueError:
         return None
+
+
+def _snapshot_entry(entry: CatalogEntry, vintage_iso: str) -> CatalogEntry:
+    response_updates: dict[str, Any] = {
+        "caveats": [*entry.caveats, _ALFRED_SNAPSHOT_CAVEAT],
+    }
+    if "uncataloged" in entry.tags:
+        # Series metadata defaults to the current information set. Its
+        # units and annualization can change independently of the values
+        # requested from ALFRED, so do not carry current classifications
+        # into a historical snapshot as verified units.
+        response_updates["units"] = UnitSpec(
+            label=(
+                f"unknown for ALFRED as-of {vintage_iso} "
+                f"(current series metadata: {entry.units.label})"
+            ),
+            annualized=None,
+            unit_class="uncataloged_annualization_unknown",
+        )
+        response_updates["caveats"] = [
+            caveat for caveat in response_updates["caveats"]
+            if not caveat.id.startswith("fiscus.annualiz")
+        ] + [_ALFRED_UNVERIFIED_UNITS_CAVEAT]
+    return entry.model_copy(update=response_updates)
 
 
 def _closed_past_vintage(value: str | date | None) -> date | None:

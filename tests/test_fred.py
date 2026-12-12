@@ -619,3 +619,48 @@ def test_alfred_same_information_date_changed_bytes_exposes_correction(
     assert first["provenance"]["vintage"] == f"alfred-as-of:{vintage}"
     assert calls == 2
     client.close()
+
+
+@pytest.mark.parametrize("middle", ["0", ".", ""])
+def test_observed_bounds_preserve_missing_rows_and_zero(tmp_path, monkeypatch, middle):
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    data = f"DATE,EXAMPLE\n2024-01-01,.\n2024-02-01,{middle}\n2024-03-01,\n"
+    with (
+        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=data))) as c,
+        FiscusService(data_dir=tmp_path, http_client=c, sleep=lambda _: None) as service,
+    ):
+        result = service.get_series("fred.EXAMPLE")
+        preview = result["preview"]
+        assert service.get_series("fred.example")["preview"] == preview
+        assert result["dataset"]["verified_on"] is None
+        assert preview["row_count"] == 3
+        assert preview["date_coverage"] == {"start": "2024-01-01", "end": "2024-03-01"}
+        assert preview["observed_count"] == int(middle == "0")
+        bound = "2024-02-01" if middle == "0" else None
+        assert preview["observed_coverage"] == {"start": bound, "end": bound}
+        rows = service.iter_csv_rows(result["artifact"]["cache_key"])
+        assert [row["value"] for row in rows] == [".", middle, ""]
+
+
+def test_current_fred_classifies_only_explicit_missing_series(tmp_path, monkeypatch):
+    from fiscus.errors import SourceQueryRejectedError
+
+    secret = "k" * 32
+    monkeypatch.setenv("FRED_API_KEY", secret)
+    messages = iter(["The series does not exist.", "Invalid value for variable series_id."])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/fred/series":
+            return httpx.Response(400)
+        return _fred_error(f"Bad Request. {next(messages)} {secret}", request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        FiscusService(data_dir=tmp_path, http_client=client, sleep=lambda _: None) as service,
+    ):
+        with pytest.raises(SourceIdentifierNotFoundError) as missing:
+            service.get_series("fred.EXAMPLE")
+        assert secret not in str(missing.value)
+        with pytest.raises(SourceQueryRejectedError) as rejected:
+            service.get_series("fred.EXAMPLE")
+        assert rejected.value.code == "source_query_rejected"

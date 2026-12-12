@@ -132,6 +132,100 @@ entries:
         severity: warning
         message: Auction allotments describe primary issuance, not the final secondary-market holder distribution.
 
+  - id: fiscaldata.debt_to_penny
+    family: fiscaldata
+    title: Debt to the Penny — total public debt outstanding
+    description: Daily Treasury debt outstanding in dollars, with debt held by the public and intragovernmental holdings where available.
+    publisher: U.S. Department of the Treasury, Bureau of the Fiscal Service
+    aliases: [debt_to_penny, Debt to the Penny, national debt, total public debt outstanding]
+    tags: [treasury, debt, daily, fiscaldata]
+    verified_on: 2026-12-12
+    history:
+      start: 1993-04-01
+      notes: First API record for the total. The component series start later.
+    frequency: daily business day
+    units:
+      label: U.S. dollars
+      scale: dollars
+      seasonal_adjustment: not seasonally adjusted
+      annualized: false
+      unit_class: usd_not_saar
+    endpoint:
+      url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/debt_to_penny
+      default_params: {format: json, sort: record_date, "page[size]": "100"}
+      allowed_params: [fields, filter, sort, "page[size]"]
+    access: {executor: fiscaldata, mode: machine, auth: {mode: none}}
+    response:
+      format: json
+      data_path: data
+      date_fields: [record_date]
+      value_fields: [debt_held_public_amt, intragov_hold_amt, tot_pub_debt_out_amt]
+      pagination: {kind: fiscaldata, default_page_size: 100, hard_max_pages: 100}
+      vintage_strategy: http_last_modified_or_retrieval
+    refresh:
+      cadence: daily
+      notes: Treasury reports the previous business day's debt.
+    semantics:
+      granularity: one outstanding balance per record_date
+      basis: end-of-day debt stock
+      notes: Federal Reserve Banks count among public holders. Federal Financing Bank securities count as intragovernmental holdings.
+    tools: [fiscaldata_query]
+    caveats:
+      - id: fiscaldata.debt_to_penny.components
+        severity: critical
+        message: tot_pub_debt_out_amt includes both debt_held_public_amt and intragov_hold_amt. Use debt_held_public_amt alone for debt held by the public. These are stocks in dollars. Do not sum across dates.
+      - id: fiscaldata.debt_to_penny.history
+        severity: critical
+        message: The split starts at fiscal year-end in September 1997, becomes monthly in September 2001 and daily on 2005-04-04. Early missing components may appear as the string null or a zero placeholder. Neither establishes a zero balance.
+        source_note: https://fiscaldata.treasury.gov/datasets/debt-to-the-penny/
+
+  - id: fiscaldata.mspd_table_1
+    family: fiscaldata
+    title: Monthly Statement of the Public Debt — Table 1 summary of Treasury securities outstanding
+    description: MSPD Table 1 reports month-end debt held by the public, intragovernmental holdings and total public debt outstanding by security type and class.
+    publisher: U.S. Department of the Treasury, Bureau of the Fiscal Service
+    aliases: [mspd_table_1, MSPD Table I, Monthly Statement Public Debt summary]
+    tags: [treasury, mspd, debt, marketable, nonmarketable]
+    verified_on: 2026-12-12
+    history:
+      start: 2001-01-31
+      notes: First month-end in the Table 1 API.
+    frequency: monthly
+    units:
+      label: Millions of U.S. dollars
+      scale: millions
+      seasonal_adjustment: not seasonally adjusted
+      annualized: false
+      unit_class: usd_millions_nsa
+    endpoint:
+      url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/debt/mspd/mspd_table_1
+      default_params: {format: json, sort: "record_date,src_line_nbr", "page[size]": "100"}
+      allowed_params: [fields, filter, sort, "page[size]"]
+    access: {executor: fiscaldata, mode: machine, auth: {mode: none}}
+    response:
+      format: json
+      data_path: data
+      date_fields: [record_date]
+      value_fields: [debt_held_public_mil_amt, intragov_hold_mil_amt, total_mil_amt]
+      pagination: {kind: fiscaldata, default_page_size: 100, hard_max_pages: 100}
+      vintage_strategy: http_last_modified_or_retrieval
+    refresh:
+      cadence: monthly
+      notes: Treasury publishes the prior month-end on the fourth business day.
+    semantics:
+      granularity: security_type_desc and security_class_desc within each month-end statement
+      basis: month-end stock of debt outstanding
+      notes: Marketability and ownership are separate dimensions. Intragovernmental holdings include Federal Financing Bank securities.
+    tools: [fiscaldata_query]
+    caveats:
+      - id: fiscaldata.mspd_table_1.totals
+        severity: critical
+        message: Detail, subtotals and the grand total coexist. Select the grand total by security_type_desc (Total Treasury Securities Outstanding in January and February 2001, Total Public Debt Outstanding from March 2001). The source line number can change.
+      - id: fiscaldata.mspd_table_1.millions
+        severity: critical
+        message: total_mil_amt includes debt_held_public_mil_amt and intragov_hold_mil_amt. All three report millions of dollars. Multiply by 1,000,000 for dollars and allow for differences from Debt to the Penny even on matching dates.
+        source_note: https://fiscaldata.treasury.gov/datasets/monthly-statement-public-debt/
+
   - id: fiscaldata.mspd_table_3_market
     family: fiscaldata
     title: Monthly Statement of the Public Debt — Table 3 marketable securities
@@ -317,7 +411,7 @@ entries:
       notes: Published with the Monthly Treasury Statement, usually the eighth business day.
     semantics:
       granularity: classification line within the monthly statement
-      basis: cash-basis budget accounting
+      basis: modified cash budget accounting
       notes: Rows are statement lines identified by classification_desc and src_line_nbr, not one row per month.
     tools: [fiscaldata_query]
     caveats:
@@ -335,7 +429,62 @@ entries:
         message: MTS outlay lines include gross interest concepts that overlap the separate interest-expense dataset. Do not sum the two sources without reconciliation.
       - id: fiscaldata.mts.cash_basis
         severity: warning
-        message: MTS figures are cash-basis budget accounting, not accrual; do not mix silently with accrual concepts such as NIPA federal accounts.
+        message: The MTS uses modified cash accounting with accrual recognition of interest on public issues. Reconcile accounting bases before comparing with NIPA federal accounts.
+        source_note: https://fiscaldata.treasury.gov/static-data/published-reports/mts/MonthlyTreasuryStatement_202606.pdf
+
+  - id: fiscaldata.mts_table_9
+    family: fiscaldata
+    title: Monthly Treasury Statement Table 9 — receipts by source and outlays by function
+    description: MTS Table 9 includes Net Interest under Net Outlays, with monthly and comparative fiscal-year-to-date amounts.
+    publisher: U.S. Department of the Treasury, Bureau of the Fiscal Service
+    aliases: [mts_table_9, Net Interest, net interest outlays, FYTD net interest]
+    tags: [treasury, mts, receipts, outlays, interest, fiscaldata]
+    verified_on: 2026-12-12
+    history:
+      start: 2015-03-31
+      notes: First Table 9 API record. The broader MTS dataset starts earlier.
+    frequency: monthly
+    units:
+      label: U.S. dollars
+      scale: dollars
+      seasonal_adjustment: not seasonally adjusted
+      annualized: false
+      unit_class: usd_not_saar
+    endpoint:
+      url: https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/mts/mts_table_9
+      default_params: {format: json, sort: "record_date,src_line_nbr", "page[size]": "100"}
+      allowed_params: [fields, filter, sort, "page[size]"]
+    access: {executor: fiscaldata, mode: machine, auth: {mode: none}}
+    response:
+      format: json
+      data_path: data
+      date_fields: [record_date]
+      value_fields: [current_month_rcpt_outly_amt, current_fytd_rcpt_outly_amt, prior_fytd_rcpt_outly_amt]
+      pagination: {kind: fiscaldata, default_page_size: 100, hard_max_pages: 100}
+      vintage_strategy: http_last_modified_or_retrieval
+    refresh:
+      cadence: monthly
+      notes: Refresh after each Monthly Treasury Statement.
+    semantics:
+      granularity: one classification line within each monthly statement
+      basis: modified cash budget accounting with accrual recognition of interest on public issues
+      notes: Use parent_id and classification_id within each statement. Headers can have null amounts and Total occurs under both Receipts and Net Outlays.
+    tools: [fiscaldata_query]
+    caveats:
+      - id: fiscaldata.mts_table_9.net_interest
+        severity: critical
+        message: Select classification_desc = Net Interest under Net Outlays. This budget function differs from gross interest expense on the public debt. Do not add totals to detail or rely on a fixed src_line_nbr or classification_id across statements.
+      - id: fiscaldata.mts_table_9.fytd
+        severity: critical
+        message: Use current_month_rcpt_outly_amt for the monthly flow. current_fytd_rcpt_outly_amt accumulates from October and prior_fytd_rcpt_outly_amt covers the comparable prior fiscal year period. Do not sum FYTD values across months.
+      - id: fiscaldata.mts_table_9.dollars
+        severity: critical
+        message: The Table 9 JSON amounts are dollars despite the MTS overview's millions label. Divide by 1,000,000 and round to compare with the printed table in millions.
+        source_note: https://fiscaldata.treasury.gov/static-data/published-reports/mts/MonthlyTreasuryStatement_202606.pdf#page=37
+      - id: fiscaldata.mts_table_9.projection
+        severity: critical
+        message: Keep record_date and src_line_nbr when selecting fields. FiscalData can sum rows with identical labels, combining the Receipts and Net Outlays totals into a single misleading Total.
+        source_note: https://fiscaldata.treasury.gov/api-documentation/
 
   - id: fiscaldata.avg_interest_rates
     family: fiscaldata

@@ -154,3 +154,35 @@ def test_z1_series_cache_tracks_the_loaded_package_vintage(
         assert service.read_bytes(first["artifact"]["cache_key"]) != service.read_bytes(
             second["artifact"]["cache_key"]
         )
+
+
+def test_catalog_override_cannot_relabel_cached_series(tmp_path: Path, monkeypatch) -> None:
+    from fiscus.catalog import Catalog
+
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sid = request.url.params["id"]
+        calls.append(sid)
+        content = f"DATE,{sid}\n2024-01-03,{len(calls)}\n"
+        return httpx.Response(200, text=content, headers={"etag": '"stable"'})
+
+    overlay = tmp_path / "overlay.yaml"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        keys = []
+        for sid in ("WDTGAL", "WTREGEN", "WDTGAL"):
+            overlay.write_text(
+                "schema_version: 1\nfamily: fred\nentries:\n  - id: fred.wdtgal\n"
+                f"    endpoint:\n      series_id: {sid}\n"
+            )
+            with FiscusService(
+                catalog=Catalog.load([overlay]), data_dir=tmp_path, http_client=client,
+                sleep=lambda _: None,
+            ) as service:
+                result = service.get_series("fred.WDTGAL")
+                keys.append(result["artifact"]["cache_key"])
+                assert result["preview"]["head"][0]["value"] == ("1" if sid == "WDTGAL" else "2")
+                assert service.provenance(keys[0])["sha256_verified"]
+        assert calls == ["WDTGAL", "WTREGEN"]
+        assert keys[0] == keys[2] != keys[1]

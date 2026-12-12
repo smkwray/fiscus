@@ -79,6 +79,15 @@ def test_mcp_lists_core_tools_and_serves_artifact_resource(tmp_path: Path) -> No
                 )
                 assert result.structuredContent is not None
                 assert result.structuredContent["results"][0]["id"] == "fred.wdtgal"
+                curated = await client.call_tool("source_caveats", {"dataset_id": "fred.WDTGAL"})
+                assert curated.structuredContent["dataset"]["id"] == "fred.wdtgal"
+                assert curated.structuredContent["dataset"]["verified_on"]
+                candidate = await client.call_tool("find_series", {"query": "bls.EXAMPLE"})
+                lead, = candidate.structuredContent["uncurated_upstream"]
+                assert lead["curated"] is False
+                unreviewed = await client.call_tool("source_caveats", {"dataset_id": lead["id"]})
+                assert unreviewed.structuredContent["dataset"]["verified_on"] is None
+                assert unreviewed.structuredContent["dataset"]["history"]["start"] is None
 
                 templates = await client.list_resource_templates()
                 assert {str(template.uriTemplate) for template in templates.resourceTemplates} == {

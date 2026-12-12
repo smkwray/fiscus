@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from fiscus.cache import CachedArtifact
-from fiscus.models import CatalogEntry
+from fiscus.models import CatalogEntry, ExecutorKind
 
 
 def date_coverage(
@@ -68,6 +68,13 @@ def build_fetch_response(
     rows = artifact.rows
     head, tail, truncated = preview_rows(rows, entry)
     manifest = artifact.manifest
+    observed = {}
+    if entry.access.executor == ExecutorKind.FRED:
+        values = [row for row in rows if row["value"].strip() not in {"", "."}]
+        observed = {
+            "observed_count": len(values),
+            "observed_coverage": date_coverage(values, entry.response.date_fields),
+        }
     return {
         "dataset": {
             "id": entry.id,
@@ -76,12 +83,13 @@ def build_fetch_response(
             "frequency": entry.frequency,
             "units": entry.units.model_dump(mode="json"),
             "semantics": entry.semantics.model_dump(mode="json"),
-            "verified_on": entry.verified_on.isoformat(),
+            "verified_on": entry.review_date,
         },
         "preview": {
             "row_count": len(rows),
             "columns": list(rows[0]) if rows else [],
             "date_coverage": manifest.get("data_coverage"),
+            **observed,
             "head": head,
             "tail": tail,
             **({"truncated_columns": truncated} if truncated else {}),

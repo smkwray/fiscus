@@ -19,7 +19,7 @@ from fiscus.service import FiscusService
 
 def test_bundled_catalog_loads_and_search_ranks_semantics() -> None:
     catalog = Catalog.load()
-    assert len(catalog.entries) == 33
+    assert len(catalog.entries) == 36
     assert all(not source.startswith("/") for source in catalog.sources)
     with FiscusService(catalog=catalog) as service:
         result = service.find_series("TGA Wednesday level")
@@ -34,6 +34,45 @@ def test_bundled_catalog_loads_and_search_ranks_semantics() -> None:
         "semantics": "information available to ALFRED as of a closed past date",
     }
     assert result["results"][0]["units"]["scale"] == "millions"
+
+
+@pytest.mark.parametrize(
+    ("query", "name", "start", "scale"),
+    [
+        (
+            "debt to the penny total public debt outstanding",
+            "debt_to_penny",
+            "1993-04-01",
+            "dollars",
+        ),
+        (
+            "monthly statement public debt table 1 summary total public debt outstanding",
+            "mspd_table_1",
+            "2001-01-31",
+            "millions",
+        ),
+        ("net interest outlays by function MTS table 9", "mts_table_9", "2015-03-31", "dollars"),
+    ],
+)
+def test_fiscaldata_discovery(query: str, name: str, start: str, scale: str) -> None:
+    with FiscusService() as service:
+        top = service.find_series(query)["results"][0]
+    assert top["id"] == f"fiscaldata.{name}"
+    assert top["tools"] == ["fiscaldata_query"]
+    assert top["key_requirement"]["mode"] == "none"
+    assert top["history_start"] == start
+    assert top["units"]["scale"] == scale
+    assert top["units"]["annualized"] is False
+
+
+def test_mts_accounting_basis_includes_public_issue_interest_exception() -> None:
+    catalog = Catalog.load()
+    for name in ("mts_table_1", "mts_table_9"):
+        entry = catalog.get(f"fiscaldata.{name}")
+        assert "modified cash" in entry.semantics.basis
+        assert "accrual recognition of interest on public issues" in " ".join(
+            [entry.semantics.basis, *(c.message for c in entry.caveats)]
+        )
 
 
 def test_non_fred_vintage_support_describes_only_the_entry_surface() -> None:

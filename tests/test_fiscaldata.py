@@ -141,6 +141,87 @@ def test_fiscaldata_projection_adapts_only_default_sort(
     client.close()
 
 
+@pytest.mark.parametrize(
+    ("route", "sort", "date", "amounts", "labels", "warnings"),
+    [
+        (
+            "v2/accounting/od/debt_to_penny",
+            "record_date",
+            "1993-04-01",
+            {
+                "debt_held_public_amt": "null",
+                "intragov_hold_amt": "null",
+                "tot_pub_debt_out_amt": "12345678901234.56",
+            },
+            {},
+            ["debt_held_public_amt", "intragov_hold_amt", "2005-04-04", "null"],
+        ),
+        (
+            "v1/debt/mspd/mspd_table_1",
+            "record_date,src_line_nbr",
+            "2001-01-31",
+            {
+                "debt_held_public_mil_amt": "2.12345678",
+                "intragov_hold_mil_amt": "1",
+                "total_mil_amt": "3.12345678",
+            },
+            {
+                "security_type_desc": "Total Treasury Securities Outstanding",
+                "security_class_desc": "_",
+            },
+            ["Total Treasury Securities Outstanding", "Total Public Debt Outstanding", "millions"],
+        ),
+        (
+            "v1/accounting/mts/mts_table_9",
+            "record_date,src_line_nbr",
+            "2025-09-30",
+            {
+                "current_month_rcpt_outly_amt": "10.01",
+                "current_fytd_rcpt_outly_amt": "120.02",
+                "prior_fytd_rcpt_outly_amt": "96.03",
+            },
+            {"classification_desc": "Net Interest"},
+            ["Net Interest", "gross interest", "October", "prior_fytd", "dollars", "sum rows"],
+        ),
+    ],
+)
+def test_fiscaldata_statement_requests_and_interpretation(
+    tmp_path: Path,
+    route: str,
+    sort: str,
+    date: str,
+    amounts: dict[str, str],
+    labels: dict[str, str],
+    warnings: list[str],
+) -> None:
+    dataset_id = "fiscaldata." + route.rsplit("/", 1)[1]
+    row = {"record_date": date, "src_line_nbr": "1", **labels, **amounts}
+    params = {"filter": f"record_date:eq:{date}"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.fiscaldata.treasury.gov"
+        assert request.url.path == f"/services/api/fiscal_service/{route}"
+        assert dict(request.url.params) == {
+            **params,
+            "format": "json",
+            "sort": sort,
+            "page[size]": "100",
+            "page[number]": "1",
+        }
+        return httpx.Response(200, json={"data": [row], "meta": {"total-pages": 1}})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        FiscusService(data_dir=tmp_path, http_client=client, sleep=lambda _: None) as service,
+    ):
+        assert service.catalog.get(dataset_id).response.value_fields == list(amounts)
+        result = service.fiscaldata_query(dataset_id, params=params, max_pages=1)
+        assert list(service.iter_csv_rows(result["artifact"]["cache_key"])) == [row]
+    assert result["preview"]["date_coverage"] == {"start": date, "end": date}
+    messages = " ".join(c["message"] for c in result["caveats"] if c["severity"] == "critical")
+    assert all(term in messages for term in warnings)
+
+
 def test_fiscaldata_refuses_unknown_total_with_next_link(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         payload = {

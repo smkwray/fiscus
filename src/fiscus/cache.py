@@ -17,6 +17,7 @@ from typing import Any
 from fiscus.config import data_root
 from fiscus.csvutil import delimited_bytes_to_rows
 from fiscus.errors import CacheCollisionError, CacheError
+from fiscus.models import CatalogEntry
 
 _HEX = frozenset("0123456789abcdef")
 _INIT_ATTEMPTS = 6
@@ -567,6 +568,16 @@ class CacheManager:
                 updated_at=retrieved_at if isinstance(retrieved_at, str) else "unknown",
             )
         return "preserved" if pointer_preserved else "fallback"
+
+
+def bind_source(entry: CatalogEntry, params: dict[str, Any]) -> dict[str, Any]:
+    """Bind cache lookups to the effective source, including local overrides."""
+    fields = {"endpoint", "access", "response", "release", "semantics", "family"}
+    if "uncataloged" not in entry.tags:
+        fields.update({"units", "frequency", "history"})
+    # Avoid storing endpoint defaults or credentials in readable parameters.
+    definition = entry.model_dump(mode="json", include=fields)
+    return {**params, "source_definition_sha256": _digest(definition)}
 
 
 def canonical_params(params: dict[str, Any]) -> dict[str, Any]:

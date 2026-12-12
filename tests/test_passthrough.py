@@ -304,6 +304,13 @@ def test_alfred_chained_dollar_snapshots_do_not_inherit_current_units(
         cached = service.get_series(
             "fred.pcesvc96", start="2023-04-01", end="2023-04-01", vintage_as_of="2023-07-27"
         )
+        planned = service.source_caveats(
+            "fred.PCESVC96", params={"vintage_as_of": "2023-07-27"}
+        )
+        assert planned["dataset"]["units"] == cached["dataset"]["units"]
+        assert "fred.alfred_units_not_vintage_verified" in {
+            caveat["id"] for caveat in planned["caveats"]
+        }
 
     assert observation_calls == 2
     for result, (vintage, value) in zip(results, values.items(), strict=True):
@@ -525,3 +532,40 @@ def test_preview_cap_applies_to_repeated_and_many_preferred_fields() -> None:
     assert next(iter(head[0])) == "field99"
     assert tail == []
     assert truncated == {"shown": PREVIEW_COLUMN_CAP, "total": len(row)}
+
+
+@pytest.mark.parametrize("dataset", ["fred.WDTGAL", "bls.CES0500000001"])
+def test_explicit_series_id_keeps_curated_review(tmp_path, dataset) -> None:
+    with FiscusService(data_dir=tmp_path) as service:
+        found = service.find_series(dataset)
+        assert found["results"][0]["id"] == dataset.lower()
+        assert service.source_caveats(dataset) == service.source_caveats(dataset.lower())
+        assert service.source_caveats(dataset)["dataset"]["verified_on"]
+
+
+@pytest.mark.parametrize("dataset", ["fred.GDPC1", "bls.CES0500000003"])
+def test_explicit_uncurated_id_is_a_lead_not_a_verified_match(tmp_path, monkeypatch, dataset):
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    with FiscusService(data_dir=tmp_path) as service:
+        found = service.find_series(dataset, family=dataset.split(".")[0])
+        assert not found["results"]
+        candidate, = found["uncurated_upstream"]
+        assert candidate["id"] == dataset.lower()
+        assert candidate["curated"] is False
+        assert candidate["source"] == "requested_identifier"
+        detail = service.source_caveats(candidate["id"])
+    assert detail["dataset"]["verified_on"] is None
+    assert detail["dataset"]["history"]["start"] is None
+    assert "fiscus.uncataloged" in {c["id"] for c in detail["caveats"]}
+
+
+def test_failed_fred_search_is_not_reported_as_an_empty_search(tmp_path, monkeypatch):
+    secret = "k" * 32
+    monkeypatch.setenv("FRED_API_KEY", secret)
+    with (
+        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(400))) as client,
+        FiscusService(data_dir=tmp_path, http_client=client, sleep=lambda _: None) as service,
+    ):
+        result = service.find_series("unlisted example", family="fred")
+    assert "search failed" in result["note"]
+    assert secret not in result["note"]
